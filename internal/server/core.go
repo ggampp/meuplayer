@@ -30,7 +30,7 @@ var (
 const (
 	Port                  = "3000"
 	ApiBase               = "https://superflixapi.one"
-	RdeApiBase            = "https://reidosembeds.com/api"
+	RdeApiBase            = "https://reidosembeds.online/api"
 	RdeAdultCategory      = "adulto"
 	TmdbBase              = "https://api.themoviedb.org/3"
 	TmdbImageBase         = "https://image.tmdb.org/t/p"

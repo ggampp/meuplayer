@@ -28,3 +28,33 @@ func TestCatalogParameters(t *testing.T) {
 		t.Fatal("valid year")
 	}
 }
+
+func TestTrustedRdeEmbedURL(t *testing.T) {
+	valid := []string{
+		"https://v2.rdse.lat/ae",
+		"https://w1.rdse.site/globosp",
+		"https://v1.rdse.lol/ae",
+		"https://v1.rdembed.online/ae",
+		"https://rde.lat/canal",
+		"https://rde.buzz/canal",
+	}
+	for _, value := range valid {
+		if !isTrustedRdeEmbedURL(value) {
+			t.Errorf("rejected trusted embed URL %q", value)
+		}
+	}
+
+	invalid := []string{
+		"http://v2.rdse.lat/ae",
+		"https://rdse.lat.evil.example/ae",
+		"https://rdembed.online.evil.example/ae",
+		"https://user:password@v2.rdse.lat/ae",
+		"javascript:alert(1)",
+		"",
+	}
+	for _, value := range invalid {
+		if isTrustedRdeEmbedURL(value) {
+			t.Errorf("accepted untrusted embed URL %q", value)
+		}
+	}
+}

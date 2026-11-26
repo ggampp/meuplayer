@@ -1,7 +1,6 @@
 package com.meuplayer.app
 
-import android.annotation.SuppressLint
-import android.app.AlertDialog
+import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.os.Bundle
@@ -11,25 +10,28 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebRequestError
 
 /**
- * Android TV / box shell: fullscreen WebView pointing at MeuPlayer server
- * (VPS, LAN Docker, or desktop machine). DPAD is passed through to the page
- * spatial-nav; MENU / long-BACK opens server URL settings.
+ * Android TV / box shell powered by Mozilla GeckoView 136 so modern ES2020+
+ * bundles and streaming players run cleanly even on Android 9 TV boxes.
+ * MENU / long-BACK opens server URL settings.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -37,15 +39,40 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "MeuPlayerTV"
         private const val PREFS = "meuplayer"
         private const val KEY_SERVER_URL = "server_url"
-        private const val DEFAULT_HINT = "http://192.168.0.10:3000"
+        private const val DEFAULT_SERVER_URL = "https://meuplayer.meusaplicativos.com/"
+        private const val DEFAULT_HINT = DEFAULT_SERVER_URL
+
+        @Volatile
+        private var sharedRuntime: GeckoRuntime? = null
+
+        private fun getRuntime(context: Context): GeckoRuntime =
+            sharedRuntime ?: synchronized(this) {
+                sharedRuntime ?: GeckoRuntime.create(
+                    context.applicationContext,
+                    GeckoRuntimeSettings.Builder()
+                        .consoleOutput(true)
+                        .javaScriptEnabled(true)
+                        .build()
+                ).also { rt ->
+                    rt.webExtensionController.ensureBuiltIn(
+                        "resource://android/assets/meuplayer-bridge/",
+                        "meuplayer-bridge@meuplayer.app"
+                    )
+                    sharedRuntime = rt
+                }
+            }
     }
 
-    private lateinit var webView: WebView
+    private lateinit var geckoView: GeckoView
+    private lateinit var geckoSession: GeckoSession
+    private lateinit var geckoRuntime: GeckoRuntime
     private lateinit var prefs: SharedPreferences
     private lateinit var progress: ProgressBar
     private lateinit var root: FrameLayout
+    private var urlDialogShowing = false
+    private var canGoBack = false
+    private var currentServerUrl = DEFAULT_SERVER_URL
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -62,7 +89,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        webView = WebView(this).apply {
+        geckoView = GeckoView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -74,7 +101,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            isIndeterminate = true
+            isIndeterminate = false
+            max = 100
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -83,19 +111,23 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        root.addView(webView)
+        root.addView(geckoView)
         root.addView(progress)
         setContentView(root)
 
-        configureWebView()
-        injectTvEnvBridge()
+        geckoRuntime = getRuntime(this)
+        geckoSession = GeckoSession(
+            GeckoSessionSettings.Builder()
+                .allowJavascript(true)
+                .useTrackingProtection(false)
+                .build()
+        )
+        configureDelegates()
+        geckoSession.open(geckoRuntime)
+        geckoView.setSession(geckoSession)
 
-        val url = prefs.getString(KEY_SERVER_URL, null)
-        if (url.isNullOrBlank()) {
-            showUrlDialog(getString(R.string.prompt_server_url))
-        } else {
-            loadServer(url)
-        }
+        val url = prefs.getString(KEY_SERVER_URL, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_SERVER_URL
+        loadServer(url)
     }
 
     private fun hideSystemUi() {
@@ -110,104 +142,82 @@ class MainActivity : AppCompatActivity() {
             )
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun configureWebView() {
-        CookieManager.getInstance().apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(webView, true)
-        }
-
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            loadWithOverviewMode = true
-            useWideViewPort = true
-            builtInZoomControls = false
-            displayZoomControls = false
-            cacheMode = WebSettings.LOAD_DEFAULT
-            userAgentString = userAgentString + " MeuPlayerTV/1.2"
-            // Streaming embeds may open secondary windows; keep single WebView for TV
-            setSupportMultipleWindows(false)
-            javaScriptCanOpenWindowsAutomatically = false
-            // Hardware acceleration for video
-            // (activity/window level also helps)
-        }
-
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                progress.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
-            }
-
-            override fun onCreateWindow(
-                view: WebView?,
-                isDialog: Boolean,
-                isUserGesture: Boolean,
-                resultMsg: android.os.Message?
-            ): Boolean {
-                // TV: keep navigation inside the same WebView
-                Log.d(TAG, "Popup blocked (single WebView policy)")
-                return false
-            }
-        }
-
-        webView.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView?, url: String?) {
-                injectTvEnvBridge()
-            }
-
-            override fun onReceivedError(
-                view: WebView,
-                request: WebResourceRequest,
-                error: WebResourceError
-            ) {
-                if (request.isForMainFrame) {
-                    showUrlDialog(getString(R.string.error_connect))
+    private fun configureDelegates() {
+        geckoSession.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onProgressChange(session: GeckoSession, newProgress: Int) {
+                runOnUiThread {
+                    if (newProgress in 1..99) {
+                        progress.visibility = View.VISIBLE
+                        progress.progress = newProgress
+                    } else {
+                        progress.visibility = View.GONE
+                    }
                 }
             }
+        }
 
-            override fun shouldOverrideUrlLoading(
-                view: WebView,
-                request: WebResourceRequest
-            ): Boolean {
-                val serverUrl = prefs.getString(KEY_SERVER_URL, "").orEmpty()
-                if (serverUrl.isEmpty()) return false
+        geckoSession.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                this@MainActivity.canGoBack = canGoBack
+            }
 
-                val serverHost = android.net.Uri.parse(serverUrl).host
-                val targetHost = request.url.host
-                // Allow same host + common streaming hosts loaded inside player iframe/webview
-                if (request.isForMainFrame &&
-                    serverHost != null &&
-                    targetHost != null &&
-                    !targetHost.equals(serverHost, ignoreCase = true)
-                ) {
-                    // Main-frame leave: block (keeps TV shell on MeuPlayer)
-                    Log.d(TAG, "Blocked main-frame leave to $targetHost")
-                    return true
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny> {
+                val decision = if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
+                    Log.d(TAG, "Popup blocked (single GeckoView policy): ${request.uri}")
+                    AllowOrDeny.DENY
+                } else {
+                    AllowOrDeny.ALLOW
                 }
-                return false
+                return GeckoResult.fromValue(decision)
+            }
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                Log.d(TAG, "New session blocked (single GeckoView policy): $uri")
+                return null
+            }
+
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: WebRequestError
+            ): GeckoResult<String>? {
+                Log.e(TAG, "Load error: $uri (${error.code}/${error.category})")
+                val base = currentServerUrl.trimEnd('/')
+                if (uri != null && uri.startsWith(base)) {
+                    runOnUiThread {
+                        showUrlDialog(getString(R.string.error_connect))
+                    }
+                }
+                return null
             }
         }
-    }
 
-    /** Expose Android TV context to the hub/spatial-nav scripts. */
-    private fun injectTvEnvBridge() {
-        val js = """
-            (function () {
-              window.__MEUPLAYER_ENV = Object.assign({}, window.__MEUPLAYER_ENV || {}, {
-                isElectron: false,
-                isAndroidTv: true,
-                platform: 'android-tv',
-                version: '1.2.0'
-              });
-              window.__MEUPLAYER_TV = true;
-            })();
-        """.trimIndent()
-        webView.evaluateJavascript(js, null)
+        geckoSession.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int> {
+                val allow = perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE ||
+                    perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE ||
+                    perm.permission == GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS
+                return GeckoResult.fromValue(
+                    if (allow) {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                    } else {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                    }
+                )
+            }
+        }
+
+        geckoSession.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                runOnUiThread { hideSystemUi() }
+            }
+        }
     }
 
     private fun loadServer(url: String) {
@@ -215,12 +225,16 @@ class MainActivity : AppCompatActivity() {
         if (!normalized.startsWith("http://") && !normalized.startsWith("https://")) {
             normalized = "http://$normalized"
         }
+        currentServerUrl = normalized
         prefs.edit().putString(KEY_SERVER_URL, normalized).apply()
         progress.visibility = View.VISIBLE
-        webView.loadUrl(normalized)
+        geckoSession.loadUri(normalized)
     }
 
     private fun showUrlDialog(message: String) {
+        if (urlDialogShowing) return
+        urlDialogShowing = true
+
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 24, 48, 8)
@@ -236,7 +250,7 @@ class MainActivity : AppCompatActivity() {
 
         val input = EditText(this).apply {
             this.hint = DEFAULT_HINT
-            setText(prefs.getString(KEY_SERVER_URL, "") ?: "")
+            setText(prefs.getString(KEY_SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL)
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#64748b"))
             setSingleLine()
@@ -249,6 +263,7 @@ class MainActivity : AppCompatActivity() {
             .setView(layout)
             .setCancelable(false)
             .setPositiveButton(R.string.connect) { _, _ ->
+                urlDialogShowing = false
                 val value = input.text?.toString()?.trim().orEmpty()
                 if (value.isNotEmpty()) {
                     loadServer(value)
@@ -258,10 +273,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNeutralButton(R.string.clear_cache) { _, _ ->
-                webView.clearCache(true)
-                CookieManager.getInstance().removeAllCookies(null)
+                urlDialogShowing = false
+                geckoRuntime.storageController.clearData(
+                    StorageController.ClearFlags.ALL_CACHES or StorageController.ClearFlags.COOKIES
+                )
                 Toast.makeText(this, R.string.cache_cleared, Toast.LENGTH_SHORT).show()
                 showUrlDialog(message)
+            }
+            .setOnDismissListener {
+                urlDialogShowing = false
             }
             .show()
     }
@@ -269,36 +289,24 @@ class MainActivity : AppCompatActivity() {
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         when (keyCode) {
             KeyEvent.KEYCODE_BACK -> {
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                    return true
+                if (event.repeatCount == 0) {
+                    event.startTracking()
                 }
+                return true
             }
             KeyEvent.KEYCODE_MENU -> {
                 showUrlDialog(getString(R.string.change_server_url))
                 return true
             }
-            // Forward media/DPAD to page so spatial-nav / workbench handle focus
-            KeyEvent.KEYCODE_DPAD_UP,
-            KeyEvent.KEYCODE_DPAD_DOWN,
-            KeyEvent.KEYCODE_DPAD_LEFT,
-            KeyEvent.KEYCODE_DPAD_RIGHT,
-            KeyEvent.KEYCODE_DPAD_CENTER,
-            KeyEvent.KEYCODE_ENTER -> {
-                // Let WebView handle; also notify page for custom handlers
-                dispatchDpadToPage(keyCode)
-            }
             KeyEvent.KEYCODE_CHANNEL_UP -> {
-                webView.evaluateJavascript(
-                    "window.meuPlayerSelectAdjacentChannel && window.meuPlayerSelectAdjacentChannel(-1);",
-                    null
+                geckoSession.loadUri(
+                    "javascript:if(window.meuPlayerSelectAdjacentChannel){window.meuPlayerSelectAdjacentChannel(-1);}void(0);"
                 )
                 return true
             }
             KeyEvent.KEYCODE_CHANNEL_DOWN -> {
-                webView.evaluateJavascript(
-                    "window.meuPlayerSelectAdjacentChannel && window.meuPlayerSelectAdjacentChannel(1);",
-                    null
+                geckoSession.loadUri(
+                    "javascript:if(window.meuPlayerSelectAdjacentChannel){window.meuPlayerSelectAdjacentChannel(1);}void(0);"
                 )
                 return true
             }
@@ -306,21 +314,16 @@ class MainActivity : AppCompatActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
-    private fun dispatchDpadToPage(keyCode: Int) {
-        val key = when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"
-            KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"
-            KeyEvent.KEYCODE_DPAD_LEFT -> "ArrowLeft"
-            KeyEvent.KEYCODE_DPAD_RIGHT -> "ArrowRight"
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> "Enter"
-            else -> return
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && !event.isCanceled) {
+            if (canGoBack) {
+                geckoSession.goBack()
+            } else {
+                finish()
+            }
+            return true
         }
-        val js = """
-            window.dispatchEvent(new KeyboardEvent('keydown', {
-              key: '$key', bubbles: true, cancelable: true
-            }));
-        """.trimIndent()
-        webView.evaluateJavascript(js, null)
+        return super.onKeyUp(keyCode, event)
     }
 
     override fun onKeyLongPress(keyCode: Int, event: KeyEvent): Boolean {
@@ -334,17 +337,19 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemUi()
-        webView.onResume()
+        geckoSession.setActive(true)
+        geckoView.requestFocus()
     }
 
     override fun onPause() {
-        webView.onPause()
+        geckoSession.setActive(false)
         super.onPause()
     }
 
     override fun onDestroy() {
-        root.removeView(webView)
-        webView.destroy()
+        geckoView.releaseSession()
+        geckoSession.close()
+        root.removeView(geckoView)
         super.onDestroy()
     }
 

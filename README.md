@@ -41,7 +41,7 @@ Acesso em `http://localhost:3000`. O volume `/data` persiste o cache/configuraç
 ## Pesquisa
 
 - **VOD:** nome, tipo, gênero, ano, situação, emissora/produtora e nota mínima; ordenação por relevância, popularidade, lançamento, avaliação ou título. Consultas remotas paginadas. Filtros complementares e ordenação refinam os títulos da página carregada; a interface informa essa abrangência.
-- **TV:** nome/identificador, categoria e favoritos combinados, busca sem distinção de acentos e ordem A–Z/Z–A sobre os canais carregados. Alterar a pesquisa não interrompe nem troca o canal em reprodução.
+- **TV:** nome/identificador, categoria e favoritos combinados, busca sem distinção de acentos e ordem A–Z/Z–A sobre os canais carregados. Ao selecionar um canal, o servidor consulta `reidosembeds.online/api/channels/{id}`, aceita somente endereços HTTPS nos domínios públicos `rdse.lat`, `rdse.site`, `rdse.lol`, `rde.lat` e `rde.buzz`, e usa o `embed_url` atual retornado. Alterar a pesquisa não interrompe nem troca o canal em reprodução.
 - Filtros são preservados na URL. Histórico VOD e favoritos TV permanecem no navegador com as mesmas chaves anteriores, sem migração destrutiva.
 
 ## Organização

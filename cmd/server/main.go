@@ -41,6 +41,7 @@ func main() {
 	mux.HandleFunc("/api/media/meta/batch", handlers.HandleMediaMetaBatch)
 	mux.HandleFunc("/api/media/stored", handlers.HandleMediaStored)
 	mux.HandleFunc("/api/rede-buzz/channels", handlers.HandleRedeBuzzChannels)
+	mux.HandleFunc("/api/rede-buzz/source", handlers.HandleRedeBuzzSource)
 	mux.HandleFunc("/api/rede-buzz/categories", handlers.HandleRedeBuzzCategories)
 	mux.HandleFunc("/api/rede-buzz/search", handlers.HandleRedeBuzzSearch)
 

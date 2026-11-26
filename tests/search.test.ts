@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { filterChannels, extractChannels, normalizeChannel } from '../src/modules/tv/channels';
+import { filterChannels, extractChannels, normalizeChannel, isTrustedEmbedUrl } from '../src/modules/tv/channels';
 import { matchesSearch } from '../src/shared/lib/search';
 import { sortVodItems } from '../src/modules/vod/lib/search';
 import { itemMatchesStatus } from '../src/modules/vod/lib/media';
@@ -16,6 +16,14 @@ assert.equal(filterChannels(channels, 'inexistente', '', false, new Set(), 'asc'
 assert.equal(matchesSearch('Ação e aventura', 'aventura acao'), true);
 assert.equal(normalizeChannel({id:'adult', category_id:'adulto'}), null);
 assert.equal(normalizeChannel({id:'bad',src:'javascript:alert(1)'}), null);
+assert.equal(isTrustedEmbedUrl('https://v2.rdse.lat/ae'), true);
+assert.equal(isTrustedEmbedUrl('https://w1.rdse.site/ae'), true);
+assert.equal(isTrustedEmbedUrl('https://v1.rdse.lol/ae'), true);
+assert.equal(isTrustedEmbedUrl('https://v1.rdembed.online/ae'), true);
+assert.equal(isTrustedEmbedUrl('https://rde.buzz/ae'), true);
+assert.equal(isTrustedEmbedUrl('http://v2.rdse.lat/ae'), false);
+assert.equal(isTrustedEmbedUrl('https://rdse.lat.evil.example/ae'), false);
+assert.equal(isTrustedEmbedUrl('https://rdembed.online.evil.example/ae'), false);
 assert.equal(extractChannels({data:{channels:[{id:1,name:'Canal'}]}}).length, 1);
 assert.throws(()=>extractChannels({success:false}));
 const items = [

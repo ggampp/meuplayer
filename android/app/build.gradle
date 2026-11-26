@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace 'com.meuplayer.app'
-    compileSdk 34
+    compileSdk 36
 
     defaultConfig {
         applicationId "com.meuplayer.app"
@@ -39,4 +39,5 @@ android {
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'org.mozilla.geckoview:geckoview-armeabi-v7a:136.0.20250317200840'
 }

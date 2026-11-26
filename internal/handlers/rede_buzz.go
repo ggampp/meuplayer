@@ -5,10 +5,37 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"meuplayer/internal/server"
 )
+
+var rdeChannelIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
+
+// isTrustedRdeEmbedURL accepts only the public embed domains advertised by
+// Rei dos Embeds. This prevents an upstream payload from turning our iframe
+// into an arbitrary external navigation.
+func isTrustedRdeEmbedURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host == "rde.lat" || host == "rde.buzz" ||
+		host == "rdse.lat" || host == "rdse.site" || host == "rdse.lol" ||
+		host == "rdembed.online" ||
+		strings.HasSuffix(host, ".rdse.lat") || strings.HasSuffix(host, ".rdse.site") ||
+		strings.HasSuffix(host, ".rdse.lol") || strings.HasSuffix(host, ".rdembed.online")
+}
+
+func sanitizeRdeEmbedURL(raw interface{}) string {
+	value, _ := raw.(string)
+	if isTrustedRdeEmbedURL(value) {
+		return strings.TrimSpace(value)
+	}
+	return ""
+}
 
 func filterRedeBuzzPayload(data []byte) []byte {
 	var payload map[string]interface{}
@@ -30,6 +57,7 @@ func filterRedeBuzzPayload(data []byte) []byte {
 				if isRdeAdultCategory(m["id"]) || isRdeAdultCategory(m["name"]) || isRdeAdultCategory(m["category"]) || isRdeAdultCategory(m["category_id"]) || isRdeAdultCategory(m["categoryId"]) {
 					continue
 				}
+				m["embed_url"] = sanitizeRdeEmbedURL(m["embed_url"])
 				filtered = append(filtered, m)
 			} else {
 				filtered = append(filtered, item)
@@ -50,10 +78,14 @@ func filterRedeBuzzPayload(data []byte) []byte {
 					if isRdeAdultCategory(cm["category"]) || isRdeAdultCategory(cm["category_id"]) || isRdeAdultCategory(cm["categoryId"]) {
 						continue
 					}
+					cm["embed_url"] = sanitizeRdeEmbedURL(cm["embed_url"])
 					filtered = append(filtered, cm)
 				}
 			}
 			m["channels"] = filtered
+			payload["data"] = m
+		} else {
+			m["embed_url"] = sanitizeRdeEmbedURL(m["embed_url"])
 			payload["data"] = m
 		}
 	}
@@ -63,6 +95,20 @@ func filterRedeBuzzPayload(data []byte) []byte {
 		return data
 	}
 	return res
+}
+
+// HandleRedeBuzzSource resolves the current embed address for one channel.
+// The provider may rotate its public embed domain, so clients should use this
+// endpoint immediately before starting playback.
+func HandleRedeBuzzSource(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if !rdeChannelIDPattern.MatchString(id) {
+		server.SendJSONError(w, http.StatusBadRequest, "Identificador de canal inválido", "")
+		return
+	}
+	urlStr := fmt.Sprintf("%s/channels/%s", server.RdeApiBase, url.PathEscape(id))
+	cacheKey := fmt.Sprintf("rde:source:v2:%s", strings.ToLower(id))
+	server.FetchWithCache(w, cacheKey, urlStr, 2*60, filterRedeBuzzPayload)
 }
 
 func isRdeAdultCategory(val interface{}) bool {
